@@ -7,11 +7,11 @@ import System.Exit
 import System.IO.Error
 import System.Directory (getCurrentDirectory, setCurrentDirectory)
 import System.Process
-import System.Process.Internals (withForkWait, ignoreSigPipe)
+import System.Process.Internals (withForkWait, ignoreSigPipe, translate)
 import System.Process.CommunicationHandle
 import Control.Concurrent
 import Control.DeepSeq
-import Data.Char (isDigit)
+import Data.Char (isDigit, isSpace)
 import Data.IORef
 import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
@@ -46,6 +46,7 @@ main = do
     testDoesNotExist
     testModifiers
     testSubdirectories
+    testArgumentQuoting
     testBinaryHandles
     testMultithreadedWait
     testInterruptMaskedWait
@@ -109,6 +110,47 @@ testSubdirectories = ifWindows $ run "subdirectories" $ do
       res2 <- readCreateProcess (proc "./echo.bat" []) { cwd = Just "subdir" } ""
       unless ("child" `isInfixOf` res2 && not ("parent" `isInfixOf` res2)) $ error $
         "echo.bat with cwd failed: " ++ show res2
+
+-- | Arguments must arrive in the child process unchanged, whatever quoting
+-- is needed to get them there.
+testArgumentQuoting :: IO ()
+testArgumentQuoting = run "argument quoting" $ do
+    let args :: [String]
+        args =
+          [ "plain", "--flag", "", "with space", "with\ttab"
+          , "quo\"te", "\"quoted\"", "\"", "back\\slash", "trailing\\"
+          , "trailing space\\", "back\\\"quote", "back\\\\\"quote", "\\\\"
+          , "a&b", "a|b", "<a>", "(a)", "^", "%PATH%", "'single'", "a=b;c,d"
+          , "!a!"
+          ]
+    out <- readProcess cliChild ("echo-args" : args) ""
+    case reads out of
+      [(args', rest)] | args' == args && all isSpace rest -> return ()
+      _ -> error $ unlines
+        [ "arguments did not round-trip:"
+        , "  expected: " ++ show args
+        , "  got:      " ++ out
+        ]
+
+    -- On Windows the arguments are joined into a single command line. Programs
+    -- that parse it themselves can be confused by quotes that are not needed,
+    -- so only quote when necessary.
+    ifWindows $ forM_
+      ([ ("foo.txt"       , "foo.txt")
+       , ("--help"        , "--help")
+       , ("C:\\dir\\file" , "C:\\dir\\file")
+       , ("trailing\\"    , "trailing\\")
+       , (""              , "\"\"")
+       , ("a b"           , "\"a b\"")
+       , ("a\tb"          , "\"a\tb\"")
+       , ("a\"b"          , "\"a\\\"b\"")
+       , ("a\\\"b"        , "\"a\\\\\\\"b\"")
+       , ("a b\\"         , "\"a b\\\\\"")
+       , ("a&b"           , "\"a&b\"")
+       ] :: [(String, String)]) $ \(arg, expected) ->
+        unless (translate arg == expected) $ error $
+          "translate " ++ show arg ++ ": expected " ++ expected
+            ++ " but got " ++ translate arg
 
 testBinaryHandles :: IO ()
 testBinaryHandles = run "binary handles" $ do
@@ -338,6 +380,15 @@ testCloseFdsHandleInheritance = run "close_fds does not leak unrelated handles" 
     unless (sawEof == Just 0) $
       error "close_fds child inherited a handle it should not have"
 
+-- | Path to the @cli-child@ test executable.
+--
+-- Workaround for Cabal bug #9854 (cli-child executable not in PATH).
+cliChild :: FilePath
+cliChild =
+  case lookup "cli-child" processInternalExes of
+    Just cliChildPath -> cliChildPath
+    Nothing -> "cli-child" <.> exeExtension
+
 testCommunicationHandle :: Bool -> IO ()
 testCommunicationHandle childUsesWinIO = do
   parentUsesWinIO <-
@@ -349,11 +400,6 @@ testCommunicationHandle childUsesWinIO = do
     [ "testCommunicationHandle {"
     , "parentUsesWinIO: " ++ show parentUsesWinIO
     ]
-  -- Workaround for Cabal bug #9854 (cli-child executable not in PATH).
-  let cliChild =
-        case lookup "cli-child" processInternalExes of
-          Just cliChildPath -> cliChildPath
-          Nothing -> "cli-child" <.> exeExtension
   (ex, output) <-
     readCreateProcessWithExitCodeCommunicationHandle
       (\(chTheyRead, chTheyWrite) ->

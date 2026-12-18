@@ -26,6 +26,8 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
+    -- Print the arguments we received, to test command line quoting.
+    "echo-args" : rest -> print rest
     [ chRead, chWrite ] -> do
       childUsesWinIO <-
         return False

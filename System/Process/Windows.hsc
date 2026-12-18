@@ -407,7 +407,8 @@ commandToProcess (ShellCommand string) = do
         -- (later) Now I don't know what the above comment means.  sigh.
 commandToProcess (RawCommand cmd args)
   | map toLower (takeWinExtension cmd) `elem` [".bat", ".cmd"]
-  = return (cmd, translateInternal cmd ++ concatMap ((' ':) . translateCmdExeArg) args)
+  -- cmd.exe re-parses the script path, so it is always quoted.
+  = return (cmd, quoteArg cmd ++ concatMap ((' ':) . translateCmdExeArg) args)
   | otherwise
   = return (cmd, translateInternal cmd ++ concatMap ((' ':) . translateInternal) args)
 
@@ -491,8 +492,18 @@ translateCmdExeArg xs = "^\"" ++ snd (foldr escape (True,"^\"") xs)
           | c `elem` "^<>|&()"   = (False, '^' : c : str)
           | otherwise            = (False,       c : str)
 
+-- | Escape an argument so that @CommandLineToArgvW@ and the C runtime parse
+-- it back unchanged. Quotes are only added when needed: for an empty
+-- argument, for whitespace or a double quote, and (not required by the
+-- parsing rules, but safer if the program is @cmd.exe@) for characters
+-- special to the command interpreter.
 translateInternal :: String -> String
-translateInternal xs = '"' : snd (foldr escape (True,"\"") xs)
+translateInternal xs
+  | not (null xs), all (`notElem` " \t\"'()<>&|^%") xs = xs
+  | otherwise = quoteArg xs
+
+quoteArg :: String -> String
+quoteArg xs = '"' : snd (foldr escape (True,"\"") xs)
   where escape '"'  (_,     str) = (True,  '\\' : '"'  : str)
         escape '\\' (True,  str) = (True,  '\\' : '\\' : str)
         escape '\\' (False, str) = (False, '\\' : str)

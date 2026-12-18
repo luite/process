@@ -9,6 +9,11 @@
   all of the inheritable handles of the parent process.
 * On Windows, process spawned with `close_fds = True` can now be spawned
   concurrently with eachother.
+* On Windows, command line arguments are now only quoted when necessary:
+  `proc "notepad.exe" ["foo.txt"]` runs `notepad.exe foo.txt` rather than
+  `"notepad.exe" "foo.txt"`. Programs that parse the command line themselves
+  could be confused by the extra quotes. This also changes the result of
+  `showCommandForUser` ([#347](https://github.com/haskell/process/pull/347))
 
 ## 1.6.30.0 *June 2026*
 
