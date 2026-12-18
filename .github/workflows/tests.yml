@@ -6,6 +6,12 @@ on:
       branches:
         - '**'
 
+# A new push to a branch or pull request supersedes the runs still in progress for it.
+# Hosted macOS runners are scarce, in particular for forks, so don't let stale runs queue for them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   build:
     name: GHC ${{ matrix.ghc-version }} on ${{ matrix.platform.arch }} ${{ matrix.platform.os }}
@@ -15,9 +21,6 @@ jobs:
       matrix:
         platform:
           - { os: ubuntu-latest, arch: x64 }
-          - { os: macos-15, arch: x64 }
-          - { os: macos-15, arch: arm }
-          - { os: macos-26, arch: arm }
           - { os: windows-latest, arch: x64 }
         ghc-version:
           - 'latest'
@@ -33,37 +36,21 @@ jobs:
           - '8.8'
           - '8.6'
 
-        exclude:
-          # Only allow ARM jobs with GHC >= 9.2
-          # (It's tedious to not be able to use matrix.ghc-version >= 9.2 as a conditional here.)
-          - platform:
-              arch: arm
-            ghc-version: '9.0'
-          - platform:
-              arch: arm
-            ghc-version: '8.10'
-          - platform:
-              arch: arm
-            ghc-version: '8.8'
-          - platform:
-              arch: arm
-            ghc-version: '8.6'
-          # macos >= 14 ships with a libtinfo version that is too recent; arm is excluded anyway
-          - platform:
-              os: macos-15
-            ghc-version: '9.0'
-          - platform:
-              os: macos-15
-            ghc-version: '8.10'
-          - platform:
-              os: macos-15
-            ghc-version: '8.8'
-          - platform:
-              os: macos-15
-            ghc-version: '8.6'
+        # Hosted macOS runners are scarce, so macOS only gets the newest GHC and the
+        # oldest one that works there, rather than the full range of GHC versions:
+        #   - there are no ARM bindists before GHC 9.2
+        #   - macos >= 14 ships with a libtinfo version that is too recent for GHC < 9.2
+        # The plain macos-NN labels are arm64, Intel needs the -intel suffix.
+        include:
+          - { platform: { os: macos-15-intel, arch: x64 }, ghc-version: 'latest' }
+          - { platform: { os: macos-15-intel, arch: x64 }, ghc-version: '9.2' }
+          - { platform: { os: macos-15, arch: arm }, ghc-version: 'latest' }
+          - { platform: { os: macos-15, arch: arm }, ghc-version: '9.2' }
+          - { platform: { os: macos-26, arch: arm }, ghc-version: 'latest' }
+          - { platform: { os: macos-26, arch: arm }, ghc-version: '9.2' }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up GHC ${{ matrix.ghc-version }}
         uses: haskell-actions/setup@v2
@@ -102,7 +89,7 @@ jobs:
         # The last step generates dist-newstyle/cache/plan.json for the cache key.
 
       - name: Restore cached dependencies
-        uses: actions/cache/restore@v3
+        uses: actions/cache/restore@v5
         id: cache
         env:
           key: ${{ runner.os }}-ghc-${{ steps.setup.outputs.ghc-version }}-cabal-${{ steps.setup.outputs.cabal-version }}
@@ -118,7 +105,7 @@ jobs:
 
       # Cache dependencies already here, so that we do not have to rebuild them should the subsequent steps fail.
       - name: Save cached dependencies
-        uses: actions/cache/save@v3
+        uses: actions/cache/save@v5
         # If we had an exact cache hit, trying to save the cache would error because of key clash.
         if: steps.cache.outputs.cache-hit != 'true'
         with:
